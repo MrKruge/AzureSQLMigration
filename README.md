@@ -8,7 +8,7 @@ This script automates the process of migrating Azure SQL databases between serve
 
 ## Prerequisites
 
-- **PowerShell 7.x** or later
+- **PowerShell 5.1** or later (7.x recommended)
 - **Azure CLI** (`az`) installed and authenticated
 - **SqlServer PowerShell Module** installed:
   ```powershell
@@ -254,3 +254,4 @@ After the revert, the pool's used storage will reflect the actual state and the 
 - **v1.7** - Added Key Vault integration and SQL password management
 - **v1.6** - Added permission migration feature
 - **v1.0** - Initial release with basic geo-replication
+
