@@ -41,10 +41,10 @@
     Use this when you want to get permissions from a different database than the source.
 
 .PARAMETER KeyVaultName
-    Optional: Azure Key Vault name for retrieving SQL credentials (default: actt01-data-sdc-orch-kv)
+    Optional: Azure Key Vault name for retrieving SQL credentials
 
 .PARAMETER KeyVaultSecretName
-    Optional: Key Vault secret name containing the SQL password (default: act-tg-azure)
+    Optional: Key Vault secret name containing the SQL password
 
 .PARAMETER KeyVaultSubscription
     Optional: Subscription ID or name where the Key Vault is located (if different from source/target subscriptions)
