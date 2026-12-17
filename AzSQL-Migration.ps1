@@ -315,6 +315,80 @@ function Test-DatabaseExists {
     }
 }
 
+function Get-DatabaseLevelCmkArgs {
+    <#
+    .SYNOPSIS
+        Returns the az sql db replica create arguments for a source database with a database-level CMK, or none.
+    .DESCRIPTION
+        Reads the source database with --expand-keys --keys-filter current. When it has a database-level encryption
+        protector, the replica gets the same protector, the same user-assigned identity and the current keys
+        (https://learn.microsoft.com/azure/azure-sql/database/transparent-data-encryption-byok-database-level-geo-replication-restore).
+        The caller needs Managed Identity Operator on that identity, and the target server must be able to
+        reach the key.
+        If the settings can't be read (for example an older Azure CLI without --expand-keys), it warns and
+        returns no arguments, so the replica is created exactly as before.
+    #>
+    param(
+        [string]$ResourceGroup,
+        [string]$Server,
+        [string]$Database,
+        [string]$Subscription
+    )
+
+    # Windows PowerShell 5.1 turns native stderr into a terminating error under "Stop"
+    $ErrorActionPreference = "Continue"
+
+    # stdout only for the JSON: az CLI warnings go to stderr and would break ConvertFrom-Json
+    $output = az sql db show `
+        --resource-group $ResourceGroup `
+        --server $Server `
+        --name $Database `
+        --subscription $Subscription `
+        --expand-keys `
+        --keys-filter current `
+        -o json 2>&1
+    $stdout = ($output | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n"
+    $stderr = ($output | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }) -join "`n"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Log "Could not read the encryption settings of the source database, continuing without CMK settings: $stderr" "WARNING"
+        return @()
+    }
+
+    try {
+        $db = $stdout | ConvertFrom-Json
+    }
+    catch {
+        Write-Log "Could not parse the encryption settings of the source database, continuing without CMK settings: $_" "WARNING"
+        return @()
+    }
+
+    if ([string]::IsNullOrWhiteSpace($db.encryptionProtector)) {
+        Write-Log "Source database has no database-level encryption protector" "INFO"
+        return @()
+    }
+
+    $identityIds = @()
+    if ($db.identity -and $db.identity.userAssignedIdentities) {
+        $identityIds = @($db.identity.userAssignedIdentities.PSObject.Properties.Name)
+    }
+    $keyIds = @()
+    if ($db.keys) {
+        $keyIds = @($db.keys.PSObject.Properties.Name)
+    }
+    if ($identityIds.Count -eq 0 -or $keyIds.Count -eq 0) {
+        Write-Log "Source database has a database-level encryption protector but no user-assigned identity or keys, continuing without CMK settings" "WARNING"
+        return @()
+    }
+
+    Write-Log "Source database uses a database-level CMK: $($db.encryptionProtector)" "INFO"
+    Write-Log "Replica identity: $($identityIds -join ', ')" "INFO"
+
+    $cmkArgs = @("--assign-identity", "--encryption-protector", $db.encryptionProtector, "--user-assigned-identity-id") + $identityIds
+    $cmkArgs += "--keys"
+    $cmkArgs += $keyIds
+    return $cmkArgs
+}
+
 function Get-DatabasePermissions {
     <#
     .SYNOPSIS
@@ -366,11 +440,12 @@ ORDER BY dp.name
         
         Write-Log "Connecting to $serverFqdn/$Database using Azure AD authentication..." "INFO"
         
+        $accessToken = az account get-access-token --resource https://database.windows.net/ --query accessToken -o tsv
         $result = Invoke-Sqlcmd `
             -ServerInstance $serverFqdn `
             -Database $Database `
             -Query $query `
-            -AccessToken (az account get-access-token --resource https://database.windows.net/ --query accessToken -o tsv) `
+            -AccessToken $accessToken `
             -ErrorAction Stop
         
         return $result
@@ -513,7 +588,15 @@ try {
         $replicaArgs += "--elastic-pool", $ElasticPool
         Write-Log "Using Elastic Pool: $ElasticPool" "INFO"
     }
-    
+
+    # A source encrypted with a database-level customer-managed key can only be replicated when the target gets the
+    # same encryption protector, user-assigned identity and keys; otherwise Azure fails with
+    # PerDatabaseCMKCopyOrReplicationAttemptedWithoutDatabaseLevelEncryptionProtector.
+    $cmkArgs = @(Get-DatabaseLevelCmkArgs -ResourceGroup $RsgSource -Server $SqlSource -Database $DbSource -Subscription $SubSource)
+    if ($cmkArgs.Count -gt 0) {
+        $replicaArgs += $cmkArgs
+    }
+
     $replicaOutput = & az @replicaArgs 2>&1 | Out-String
     
     if ($LASTEXITCODE -ne 0) {
@@ -613,16 +696,6 @@ try {
                 --yes
             Start-Sleep -Seconds 5
         }
-        
-##        # Rename current database to _old
-##        Write-Log "Renaming current '$DbTarget' to '$oldDbName'..." "INFO"
-##        az sql db rename `
-##            --resource-group $RsgTarget `
-##            --server $SqlTarget `
-##            --name $DbTarget `
-##            --new-name $oldDbName `
-##            --subscription $SubTarget
-##        Write-Log "Successfully renamed database to '$oldDbName'" "SUCCESS"
     }
     
     # Rename the replicated database to the target name
@@ -693,12 +766,7 @@ try {
     Write-Log "Migration completed successfully!" "SUCCESS"
     Write-Log "==========================================" "SUCCESS"
     Write-Log "Target Database: $SqlTarget/$DbTarget" "INFO"
-    
-    if (Test-DatabaseExists -ResourceGroup $RsgTarget -Server $SqlTarget -Database $oldDbName -Subscription $SubTarget) {
-        Write-Log "Previous Database: $SqlTarget/$oldDbName (kept as backup)" "INFO"
-        Write-Log "Remember to delete '$oldDbName' once you confirm the new database is working correctly" "INFO"
-    }
-    
+
     Write-Log "You can now update connection strings to point to: $SqlTarget/$DbTarget" "INFO"
     
     # Switch back to source subscription
