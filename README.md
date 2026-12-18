@@ -18,6 +18,7 @@ This script automates the process of migrating Azure SQL databases between serve
   - Contributor or higher on both source and target subscriptions
   - SQL Server Contributor on both SQL servers
   - Key Vault Secrets User on the Key Vault (if using Key Vault integration)
+  - Managed Identity Operator on the source database's user-assigned identity (only if the source uses a database-level customer-managed key)
 
 ## Parameters
 
@@ -62,7 +63,10 @@ Retrieves SQL passwords from Azure Key Vault and updates SQL user credentials du
 ### 4. Elastic Pool Error Handling
 Automatically detects "ElasticPoolOverStorage" errors, removes the failed database, and retries the operation.
 
-### 5. Progress Tracking
+### 5. Database-Level Customer-Managed Keys
+If the source database has a database-level customer-managed key (TDE with an encryption protector on the database), the replica is created with the same encryption protector, user-assigned identity and current keys. Without these, Azure rejects the replica with `PerDatabaseCMKCopyOrReplicationAttemptedWithoutDatabaseLevelEncryptionProtector`. The target server must be able to reach the key vault. Databases without a database-level key are replicated exactly as before. See [Microsoft's documentation](https://learn.microsoft.com/azure/azure-sql/database/transparent-data-encryption-byok-database-level-geo-replication-restore).
+
+### 6. Progress Tracking
 Provides detailed console output with emoji indicators for each step of the migration process.
 
 ## Usage Examples
@@ -154,6 +158,7 @@ The script executes the following steps:
 
 1. **Validation** - Verifies source and target servers exist
 2. **Geo-Replication Setup** - Creates secondary database on target server
+   - Copies database-level customer-managed key settings, if the source has them
    - Automatic retry on elastic pool storage errors
 3. **Failover** - Fails over to make target database primary
 4. **Replication Link Removal** - Cleans up replication relationship
@@ -196,6 +201,7 @@ az account set --subscription "your-subscription-id"
 - **Cross-Subscription Support**: All parameters support different subscriptions for source, target, and Key Vault
 - **Permission Source Flexibility**: Use `-PermissionsSourceDatabase` to copy permissions from a database on the **target server** instead of the source
 - **Idempotent Operations**: Script checks for existing resources before creating
+- **Existing Target Database**: If a database named `DbTarget` already exists on the target server, it is deleted and replaced. No backup copy is kept.
 
 ## Troubleshooting
 
@@ -248,6 +254,7 @@ After the revert, the pool's used storage will reflect the actual state and the 
 
 ## Version History
 
+- **v2.1** - Added database-level customer-managed key (CMK) support; removed the incorrect "kept as backup" message
 - **v2.0** - Added elastic pool error handling with automatic retry
 - **v1.9** - Added cross-subscription Key Vault support
 - **v1.8** - Added flexible permission source database option
